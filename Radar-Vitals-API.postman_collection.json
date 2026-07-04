@@ -1,0 +1,3551 @@
+{
+  "info": {
+    "name": "Radar Vitals API — QA Suite",
+    "description": "API test suite for PATCH /api/vitals and related endpoints on radar.staging.cloudphysicianworld.com.\n\nContract source: radar-platform/src/modules/vitals (NestJS). Threshold values for patient-type scenarios (adult / nicu_preterm / nicu_term / picu_infant / picu_child) from abnormal-vitals-calculator.\n\nSetup: fill bearer_token, patient_id, encounter_id in the Radar-Staging environment, then run the whole collection.\nEvery write uses a unique past-minute timestamp so the minute-level upsert never collides across tests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{bearer_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (!pm.environment.get('bearer_token') && pm.request.auth?.type !== 'noauth') {",
+          "  console.warn('bearer_token is empty — authenticated requests will fail with 401.');",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "00 Auth & Smoke",
+      "item": [
+        {
+          "name": "AUTH-01 No token -> 401",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 5 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 401 without bearer token', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Global JwtAuthGuard must reject requests without Authorization header.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "AUTH-02 Garbage token -> 401",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 5 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());",
+                  "pm.request.headers.upsert({ key: 'Authorization', value: 'Bearer not.a.real.jwt' });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 401 with invalid JWT', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Signature/JWKS validation must reject a malformed token.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "AUTH-03 Valid token, timestamp-only -> 200, not auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 6 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('No clinical fields -> is_verified false', () => pm.expect(j.vital.is_verified).to.be.oneOf([false, null]));",
+                  "pm.test('is_abnormal defaults false', () => pm.expect(j.vital.is_abnormal).to.eql(false));",
+                  "pm.test('abnormal_list defaults []', () => pm.expect(j.vital.abnormal_list).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Smoke test: minimal valid payload. Auto-verify must NOT fire (no clinical field in merged row).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "01 Happy Path — normal vitals per patient type",
+      "item": [
+        {
+          "name": "HP-01 adult normal vitals -> 200 + auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 7 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 90', () => pm.expect(Number(j.vital.hr)).to.eql(90));",
+                  "pm.test('vital.rr == 16', () => pm.expect(Number(j.vital.rr)).to.eql(16));",
+                  "pm.test('vital.sbp == 120', () => pm.expect(Number(j.vital.sbp)).to.eql(120));",
+                  "pm.test('vital.dbp == 80', () => pm.expect(Number(j.vital.dbp)).to.eql(80));",
+                  "pm.test('vital.spo2 == 98', () => pm.expect(Number(j.vital.spo2)).to.eql(98));",
+                  "pm.test('vital.temperature == 36.8', () => pm.expect(Number(j.vital.temperature)).to.eql(36.8));",
+                  "pm.test('Clinical fields present -> auto-verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email stamped from JWT actor', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at stamped', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Normal-range values for adult per abnormal-vitals-calculator thresholds. API stores values; abnormality classification is external (EMR-AI).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 90,\n    \"rr\": 16,\n    \"sbp\": 120,\n    \"dbp\": 80,\n    \"spo2\": 98,\n    \"temperature\": 36.8,\n    \"temperature_unit\": \"C\",\n    \"avpu\": \"A\",\n    \"pat_position\": \"supine\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "HP-02 nicu_preterm normal vitals -> 200 + auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 8 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 140', () => pm.expect(Number(j.vital.hr)).to.eql(140));",
+                  "pm.test('vital.rr == 50', () => pm.expect(Number(j.vital.rr)).to.eql(50));",
+                  "pm.test('vital.sbp == 55', () => pm.expect(Number(j.vital.sbp)).to.eql(55));",
+                  "pm.test('vital.spo2 == 93', () => pm.expect(Number(j.vital.spo2)).to.eql(93));",
+                  "pm.test('vital.temperature == 36.8', () => pm.expect(Number(j.vital.temperature)).to.eql(36.8));",
+                  "pm.test('Clinical fields present -> auto-verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email stamped from JWT actor', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at stamped', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Normal-range values for nicu_preterm per abnormal-vitals-calculator thresholds. API stores values; abnormality classification is external (EMR-AI).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 140,\n    \"rr\": 50,\n    \"sbp\": 55,\n    \"spo2\": 93,\n    \"temperature\": 36.8,\n    \"temperature_unit\": \"C\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "HP-03 nicu_term normal vitals -> 200 + auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 9 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 140', () => pm.expect(Number(j.vital.hr)).to.eql(140));",
+                  "pm.test('vital.rr == 50', () => pm.expect(Number(j.vital.rr)).to.eql(50));",
+                  "pm.test('vital.sbp == 65', () => pm.expect(Number(j.vital.sbp)).to.eql(65));",
+                  "pm.test('vital.spo2 == 97', () => pm.expect(Number(j.vital.spo2)).to.eql(97));",
+                  "pm.test('vital.temperature == 36.9', () => pm.expect(Number(j.vital.temperature)).to.eql(36.9));",
+                  "pm.test('Clinical fields present -> auto-verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email stamped from JWT actor', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at stamped', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Normal-range values for nicu_term per abnormal-vitals-calculator thresholds. API stores values; abnormality classification is external (EMR-AI).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 140,\n    \"rr\": 50,\n    \"sbp\": 65,\n    \"spo2\": 97,\n    \"temperature\": 36.9,\n    \"temperature_unit\": \"C\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "HP-04 picu_infant normal vitals -> 200 + auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 10 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 120', () => pm.expect(Number(j.vital.hr)).to.eql(120));",
+                  "pm.test('vital.rr == 40', () => pm.expect(Number(j.vital.rr)).to.eql(40));",
+                  "pm.test('vital.sbp == 90', () => pm.expect(Number(j.vital.sbp)).to.eql(90));",
+                  "pm.test('vital.spo2 == 98', () => pm.expect(Number(j.vital.spo2)).to.eql(98));",
+                  "pm.test('vital.temperature == 37', () => pm.expect(Number(j.vital.temperature)).to.eql(37));",
+                  "pm.test('Clinical fields present -> auto-verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email stamped from JWT actor', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at stamped', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Normal-range values for picu_infant per abnormal-vitals-calculator thresholds. API stores values; abnormality classification is external (EMR-AI).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 120,\n    \"rr\": 40,\n    \"sbp\": 90,\n    \"spo2\": 98,\n    \"temperature\": 37,\n    \"temperature_unit\": \"C\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "HP-05 picu_child normal vitals -> 200 + auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 11 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 100', () => pm.expect(Number(j.vital.hr)).to.eql(100));",
+                  "pm.test('vital.rr == 22', () => pm.expect(Number(j.vital.rr)).to.eql(22));",
+                  "pm.test('vital.sbp == 110', () => pm.expect(Number(j.vital.sbp)).to.eql(110));",
+                  "pm.test('vital.dbp == 70', () => pm.expect(Number(j.vital.dbp)).to.eql(70));",
+                  "pm.test('vital.spo2 == 98', () => pm.expect(Number(j.vital.spo2)).to.eql(98));",
+                  "pm.test('vital.temperature == 36.7', () => pm.expect(Number(j.vital.temperature)).to.eql(36.7));",
+                  "pm.test('Clinical fields present -> auto-verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email stamped from JWT actor', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at stamped', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Normal-range values for picu_child per abnormal-vitals-calculator thresholds. API stores values; abnormality classification is external (EMR-AI).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 100,\n    \"rr\": 22,\n    \"sbp\": 110,\n    \"dbp\": 70,\n    \"spo2\": 98,\n    \"temperature\": 36.7,\n    \"temperature_unit\": \"C\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 Abnormality — is_abnormal & abnormal_list",
+      "item": [
+        {
+          "name": "ABN-01 adult extreme (HR 145 ext-high, SpO2 85 ext-low) -> stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 12 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_abnormal stored true', () => pm.expect(j.vital.is_abnormal).to.eql(true));",
+                  "pm.test('abnormal_list stored with 2 items', () => pm.expect(j.vital.abnormal_list).to.be.an('array').with.lengthOf(2));",
+                  "pm.test('abnormal_list item types round-trip', () => { const t = j.vital.abnormal_list.map(x => x.type).sort(); pm.expect(t).to.eql([\"HR\",\"SPO2\"]); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Abnormal-range values (per calculator thresholds) with is_abnormal + abnormal_list as the EMR-AI service would send them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 145,\n    \"spo2\": 85,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"HR\",\n        \"value\": 145,\n        \"timestamp\": \"{{ts}}\"\n      },\n      {\n        \"type\": \"SPO2\",\n        \"value\": 85,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-02 adult low band (HR 70 low, RR 9 low) -> stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 13 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_abnormal stored true', () => pm.expect(j.vital.is_abnormal).to.eql(true));",
+                  "pm.test('abnormal_list stored with 2 items', () => pm.expect(j.vital.abnormal_list).to.be.an('array').with.lengthOf(2));",
+                  "pm.test('abnormal_list item types round-trip', () => { const t = j.vital.abnormal_list.map(x => x.type).sort(); pm.expect(t).to.eql([\"HR\",\"RR\"]); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Abnormal-range values (per calculator thresholds) with is_abnormal + abnormal_list as the EMR-AI service would send them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 70,\n    \"rr\": 9,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"HR\",\n        \"value\": 70,\n        \"timestamp\": \"{{ts}}\"\n      },\n      {\n        \"type\": \"RR\",\n        \"value\": 9,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-03 nicu_preterm (SpO2 99 ext-high — preterm-only rule; HR 185 ext-high) -> stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 14 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_abnormal stored true', () => pm.expect(j.vital.is_abnormal).to.eql(true));",
+                  "pm.test('abnormal_list stored with 2 items', () => pm.expect(j.vital.abnormal_list).to.be.an('array').with.lengthOf(2));",
+                  "pm.test('abnormal_list item types round-trip', () => { const t = j.vital.abnormal_list.map(x => x.type).sort(); pm.expect(t).to.eql([\"HR\",\"SPO2\"]); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Abnormal-range values (per calculator thresholds) with is_abnormal + abnormal_list as the EMR-AI service would send them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 185,\n    \"spo2\": 99,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"HR\",\n        \"value\": 185,\n        \"timestamp\": \"{{ts}}\"\n      },\n      {\n        \"type\": \"SPO2\",\n        \"value\": 99,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-04 picu_infant (SBP 45 ext-low, RR 85 ext-high) -> stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 15 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_abnormal stored true', () => pm.expect(j.vital.is_abnormal).to.eql(true));",
+                  "pm.test('abnormal_list stored with 2 items', () => pm.expect(j.vital.abnormal_list).to.be.an('array').with.lengthOf(2));",
+                  "pm.test('abnormal_list item types round-trip', () => { const t = j.vital.abnormal_list.map(x => x.type).sort(); pm.expect(t).to.eql([\"RR\",\"SBP\"]); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Abnormal-range values (per calculator thresholds) with is_abnormal + abnormal_list as the EMR-AI service would send them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"sbp\": 45,\n    \"rr\": 85,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"SBP\",\n        \"value\": 45,\n        \"timestamp\": \"{{ts}}\"\n      },\n      {\n        \"type\": \"RR\",\n        \"value\": 85,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-05 picu_child (HR 55 ext-low, SBP 155 ext-high) -> stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 16 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_abnormal stored true', () => pm.expect(j.vital.is_abnormal).to.eql(true));",
+                  "pm.test('abnormal_list stored with 2 items', () => pm.expect(j.vital.abnormal_list).to.be.an('array').with.lengthOf(2));",
+                  "pm.test('abnormal_list item types round-trip', () => { const t = j.vital.abnormal_list.map(x => x.type).sort(); pm.expect(t).to.eql([\"HR\",\"SBP\"]); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Abnormal-range values (per calculator thresholds) with is_abnormal + abnormal_list as the EMR-AI service would send them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 55,\n    \"sbp\": 155,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"HR\",\n        \"value\": 55,\n        \"timestamp\": \"{{ts}}\"\n      },\n      {\n        \"type\": \"SBP\",\n        \"value\": 155,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-06a Seed abnormal_list (HR item) same minute",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 17 * 60000);",
+                  "d.setSeconds(10, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.collectionVariables.set('abn_vital_id', j.vital.vital_id);",
+                  "pm.test('Seed abnormal_list has 1 HR item', () => pm.expect(j.vital.abnormal_list).to.have.lengthOf(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 150,\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"HR\",\n        \"value\": 150,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ABN-06b Same-minute PATCH with new abnormal_list -> column replaced (not merged)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 17 * 60000);",
+                  "d.setSeconds(45, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Same row updated (same vital_id)', () => pm.expect(j.vital.vital_id).to.eql(pm.collectionVariables.get('abn_vital_id')));",
+                  "pm.test('abnormal_list REPLACED by PATCH (1 item, SPO2) — per-type merge only exists on /emr-ai/abnormalList', () => { pm.expect(j.vital.abnormal_list).to.have.lengthOf(1); pm.expect(j.vital.abnormal_list[0].type).to.eql('SPO2'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "PATCH /vitals SETs whole columns; per-type upsert merge lives only in the emr-ai sub-module endpoints. This documents the divergence.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"is_abnormal\": true,\n    \"abnormal_list\": [\n      {\n        \"type\": \"SPO2\",\n        \"value\": 82,\n        \"timestamp\": \"{{ts}}\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 is_verified matrix (auto-verify semantics)",
+      "item": [
+        {
+          "name": "VER-01 Explicit is_verified=true -> stamped",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 19 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_verified true', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('verified_by_email = JWT actor email', () => pm.expect(j.vital.verified_by_email).to.be.a('string').and.not.empty);",
+                  "pm.test('verified_at set', () => pm.expect(j.vital.verified_at).to.not.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 88,\n    \"is_verified\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "VER-02 Explicit is_verified=false with clinical field -> verification cleared",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 20 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('is_verified false (explicit false wins over auto-verify)', () => pm.expect(j.vital.is_verified).to.be.oneOf([false, null]));",
+                  "pm.test('verified_at cleared', () => pm.expect(j.vital.verified_at).to.eql(null));",
+                  "pm.test('verified_by_email cleared', () => pm.expect(j.vital.verified_by_email).to.eql(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Explicit false must clear verified_by_name/email/at even though hr is present.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 92,\n    \"is_verified\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "VER-03 Omitted + clinical field (hr) -> auto-verified true",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 21 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Auto-verify fired', () => pm.expect(j.vital.is_verified).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 76\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "VER-04 Omitted + only non-clinical field (pat_position) -> NOT auto-verified",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 22 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('No clinical field -> is_verified stays false', () => pm.expect(j.vital.is_verified).to.be.oneOf([false, null]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "pat_position is not in the clinical-field list (hr, rr, sbp, dbp, spo2, fio2, temperature, avpu, map, cvp).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"pat_position\": \"prone\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "VER-05a Seed same-minute row WITH hr (is_verified omitted)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 18 * 60000);",
+                  "d.setSeconds(5, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Seed auto-verified', () => pm.expect(j.vital.is_verified).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 81\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "VER-05b Same-minute update, NO clinical fields -> still verified (merged-row rule)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 18 * 60000);",
+                  "d.setSeconds(40, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Merged row (existing hr) keeps auto-verify true — deliberate divergence from emr-server', () => pm.expect(j.vital.is_verified).to.eql(true));",
+                  "pm.test('hr preserved from seed request', () => pm.expect(Number(j.vital.hr)).to.eql(81));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "radar-platform evaluates auto-verify against the MERGED row (existing ∪ incoming), unlike emr-server (request-only).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"pat_position\": \"supine\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "04 Validation & negative (expect 400)",
+      "item": [
+        {
+          "name": "NEG-01 Missing timestamp -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-02 Malformed timestamp -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"not-a-date\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-03 Timestamp 2 min in future -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() + 120000);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));",
+                  "pm.test('Message mentions future timestamp', () => pm.expect(JSON.stringify(j.message)).to.include('future'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Service rejects timestamps > now + 60s.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-04 hr above max (351) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 23 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 351\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-05 hr below min (-1) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 24 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": -1\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-06 spo2 above max (101) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 25 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"spo2\": 101\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-07 fio2 below min (20) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 26 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "FiO2 valid range is 21-100 (room air = 21%).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"fio2\": 20\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-08 temperature above max (126) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 27 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"temperature\": 126,\n    \"temperature_unit\": \"F\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-09 cvp below min (-51) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 28 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"cvp\": -51\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-10 rr above max (201) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 29 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"rr\": 201\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-11 sbp non-integer (120.5) -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 30 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"sbp\": 120.5\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-12 temperature_unit 'K' -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 31 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"temperature\": 36.8,\n    \"temperature_unit\": \"K\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-13 Unknown key 'gcs' -> 400 (forbidNonWhitelisted)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 32 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Deferred emr-server fields (GCS, Braden, RASS...) are rejected until schema lands.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80,\n    \"gcs\": 15\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-14 hr as string 'eighty' -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 33 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": \"eighty\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-15 Non-UUID patient_id -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 34 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"not-a-uuid\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-16 Missing patient block -> expect 400 (BUG PROBE: code path suggests 500)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 35 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing patient block must be a 4xx, never 500', () => { pm.expect(pm.response.code).to.be.below(500); });",
+                  "pm.test('Ideally 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "@ValidateNested without @IsDefined skips undefined props -> resolver may throw TypeError -> 500. If this returns 500 it is a real bug.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "NEG-17 Missing vitals block -> expect 400 (BUG PROBE: code path suggests 500)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing vitals block must be a 4xx, never 500', () => { pm.expect(pm.response.code).to.be.below(500); });",
+                  "pm.test('Ideally 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Same @IsDefined gap: input.vitals.timestamp on undefined -> TypeError -> 500 if unguarded.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 Boundary values (expect 200)",
+      "item": [
+        {
+          "name": "BND-01 All minimums (hr 0, rr 0, sbp 0, dbp 0, spo2 0, fio2 21, temp 0, cvp -50, map 0) -> 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 36 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 0', () => pm.expect(Number(j.vital.hr)).to.eql(0));",
+                  "pm.test('vital.rr == 0', () => pm.expect(Number(j.vital.rr)).to.eql(0));",
+                  "pm.test('vital.sbp == 0', () => pm.expect(Number(j.vital.sbp)).to.eql(0));",
+                  "pm.test('vital.dbp == 0', () => pm.expect(Number(j.vital.dbp)).to.eql(0));",
+                  "pm.test('vital.spo2 == 0', () => pm.expect(Number(j.vital.spo2)).to.eql(0));",
+                  "pm.test('vital.fio2 == 21', () => pm.expect(Number(j.vital.fio2)).to.eql(21));",
+                  "pm.test('vital.temperature == 0', () => pm.expect(Number(j.vital.temperature)).to.eql(0));",
+                  "pm.test('vital.cvp == -50', () => pm.expect(Number(j.vital.cvp)).to.eql(-50));",
+                  "pm.test('vital.map == 0', () => pm.expect(Number(j.vital.map)).to.eql(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 0,\n    \"rr\": 0,\n    \"sbp\": 0,\n    \"dbp\": 0,\n    \"spo2\": 0,\n    \"fio2\": 21,\n    \"temperature\": 0,\n    \"temperature_unit\": \"C\",\n    \"cvp\": -50,\n    \"map\": 0\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "BND-02 All maximums (hr 350, rr 200, spo2 100, fio2 100, temp 125F, cvp 150, map 500) -> 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 37 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 350', () => pm.expect(Number(j.vital.hr)).to.eql(350));",
+                  "pm.test('vital.rr == 200', () => pm.expect(Number(j.vital.rr)).to.eql(200));",
+                  "pm.test('vital.spo2 == 100', () => pm.expect(Number(j.vital.spo2)).to.eql(100));",
+                  "pm.test('vital.fio2 == 100', () => pm.expect(Number(j.vital.fio2)).to.eql(100));",
+                  "pm.test('vital.temperature == 125', () => pm.expect(Number(j.vital.temperature)).to.eql(125));",
+                  "pm.test('vital.cvp == 150', () => pm.expect(Number(j.vital.cvp)).to.eql(150));",
+                  "pm.test('vital.map == 500', () => pm.expect(Number(j.vital.map)).to.eql(500));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 350,\n    \"rr\": 200,\n    \"spo2\": 100,\n    \"fio2\": 100,\n    \"temperature\": 125,\n    \"temperature_unit\": \"F\",\n    \"cvp\": 150,\n    \"map\": 500\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "BND-03 Adult HR exactly at extremely_low threshold (49) -> 200 stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 38 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 49', () => pm.expect(Number(j.vital.hr)).to.eql(49));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Classification boundary (adult HR <=49 extremely_low) belongs to EMR-AI; API must store it unchanged.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 49\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "BND-04 Adult HR exactly at extremely_high threshold (140) -> 200 stored",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 39 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('vital.hr == 140', () => pm.expect(Number(j.vital.hr)).to.eql(140));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 140\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06 Identifier resolution (legacy -> 501)",
+      "item": [
+        {
+          "name": "ID-01 Legacy cpmrn + encounters -> 501",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 40 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 501 (legacy identifier not implemented)', () => pm.response.to.have.status(501));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 501', () => pm.expect(j.statusCode).to.eql(501));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "PatientResolverPlaceholder: only patient_id + encounter_id resolve today.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"cpmrn\": \"{{cpmrn}}\",\n    \"encounters\": 1\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ID-02 Integration mrn + hospital_name -> 501",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 41 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 501 (legacy identifier not implemented)', () => pm.response.to.have.status(501));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 501', () => pm.expect(j.statusCode).to.eql(501));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"mrn\": \"MRN-001\",\n    \"hospital_name\": \"Test Hospital\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "ID-03 patient_id without encounter_id -> 501",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 42 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 501 (legacy identifier not implemented)', () => pm.response.to.have.status(501));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 501', () => pm.expect(j.statusCode).to.eql(501));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Resolver requires BOTH patient_id and encounter_id.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 80\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "07 Upsert & minute-dedup semantics",
+      "item": [
+        {
+          "name": "UPS-01 First write in minute (hr+temp) -> insert",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 43 * 60000);",
+                  "d.setSeconds(10, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.collectionVariables.set('ups_vital_id', j.vital.vital_id);",
+                  "pm.test('created_at normalized to start of minute (ss.SSS zeroed)', () => pm.expect(j.vital.created_at).to.match(/:00(\\.000)?(Z|\\+00:?00)$/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 95,\n    \"temperature\": 37.2,\n    \"temperature_unit\": \"C\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "UPS-02 Same minute, different seconds (only rr) -> UPDATE same row, hr/temp preserved",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 43 * 60000);",
+                  "d.setSeconds(50, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Same vital_id (update, not duplicate)', () => pm.expect(j.vital.vital_id).to.eql(pm.collectionVariables.get('ups_vital_id')));",
+                  "pm.test('rr updated', () => pm.expect(Number(j.vital.rr)).to.eql(20));",
+                  "pm.test('hr preserved by omission', () => pm.expect(Number(j.vital.hr)).to.eql(95));",
+                  "pm.test('temperature preserved by omission', () => pm.expect(Number(j.vital.temperature)).to.eql(37.2));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "Unique index vitals_encounter_minute_uq: same (encounter, minute) must update, and omitted columns are preserved.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"rr\": 20\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "UPS-03 Next minute -> NEW row (different vital_id)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 44 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));",
+                  "pm.test('Different vital_id (new minute -> insert)', () => pm.expect(j.vital.vital_id).to.not.eql(pm.collectionVariables.get('ups_vital_id')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 96\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "08 patient_therapy_status",
+      "item": [
+        {
+          "name": "THR-01 All four therapy statuses valid -> 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 45 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has vital object', () => pm.expect(j).to.have.property('vital').that.is.an('object'));",
+                  "pm.test('Response has day_num key', () => pm.expect(j).to.have.property('day_num'));",
+                  "pm.test(\"vital_id has 'V_' prefix\", () => pm.expect(String(j.vital.vital_id)).to.match(/^V_/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 84,\n    \"rr\": 18,\n    \"spo2\": 96,\n    \"fio2\": 40\n  },\n  \"patient_therapy_status\": {\n    \"is_intubated\": {\n      \"value\": true,\n      \"timestamp\": \"{{ts}}\"\n    },\n    \"is_niv\": {\n      \"value\": false,\n      \"timestamp\": \"{{ts}}\"\n    },\n    \"is_trach\": {\n      \"value\": false,\n      \"timestamp\": \"{{ts}}\"\n    },\n    \"is_hfnc\": {\n      \"value\": false,\n      \"timestamp\": \"{{ts}}\"\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "THR-02 Therapy entry missing required timestamp -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 46 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 84\n  },\n  \"patient_therapy_status\": {\n    \"is_intubated\": {\n      \"value\": true\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "THR-03 Therapy value wrong type ('yes') -> 400",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 47 * 60000);",
+                  "d.setSeconds(0, 0);",
+                  "pm.variables.set('ts', d.toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patient\": {\n    \"patient_id\": \"{{patient_id}}\",\n    \"encounter_id\": \"{{encounter_id}}\"\n  },\n  \"vitals\": {\n    \"timestamp\": \"{{ts}}\",\n    \"hr\": 84\n  },\n  \"patient_therapy_status\": {\n    \"is_niv\": {\n      \"value\": \"yes\",\n      \"timestamp\": \"{{ts}}\"\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "09 Reads & scores (CRIB-2 neonatal / SNAP-2 pediatric)",
+      "item": [
+        {
+          "name": "RD-01 GET vitals by cpmrn/encounters -> 501 until resolver lands",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 501 (legacy identifier not implemented)', () => pm.response.to.have.status(501));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 501', () => pm.expect(j.statusCode).to.eql(501));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals/cpmrn/{{cpmrn}}/encounters/1",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals",
+                "cpmrn",
+                "{{cpmrn}}",
+                "encounters",
+                "1"
+              ]
+            },
+            "description": "Read path also goes through PatientResolverPlaceholder -> 501 for cpmrn. When the resolver lands this becomes 200 + array."
+          },
+          "response": []
+        },
+        {
+          "name": "RD-02 GET snap2 by cpmrn/encounters -> 501 until resolver lands",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 501 (legacy identifier not implemented)', () => pm.response.to.have.status(501));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 501', () => pm.expect(j.statusCode).to.eql(501));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals/cpmrn/{{cpmrn}}/encounters/1/snap2",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals",
+                "cpmrn",
+                "{{cpmrn}}",
+                "encounters",
+                "1",
+                "snap2"
+              ]
+            },
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "SCR-01 CRIB-2 valid neonatal payload -> 200 with score",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('Response has numeric-bearing score object', () => pm.expect(j).to.have.property('score'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals/get/crib-2",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals",
+                "get",
+                "crib-2"
+              ]
+            },
+            "description": "CRIB-2 neonatal risk score. DTO: gender M/F, gestation 22-32, weight 1-5000g, temperature 1-100, baseExcess -50..50.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"M\",\n  \"gestation\": 28,\n  \"weight\": 1200,\n  \"temperature\": 36.5,\n  \"baseExcess\": -4\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "SCR-02 CRIB-2 gestation out of range (35) -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals/get/crib-2",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals",
+                "get",
+                "crib-2"
+              ]
+            },
+            "description": "CRIB-2 is only defined for gestation 22-32 weeks.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gender\": \"F\",\n  \"gestation\": 35,\n  \"weight\": 2500,\n  \"temperature\": 36.5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "SCR-03 CRIB-2 missing gender -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400 (validation rejected)', () => pm.response.to.have.status(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('Error envelope has statusCode 400', () => pm.expect(j.statusCode).to.eql(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "x-origin",
+                "value": "qa-postman"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/vitals/get/crib-2",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "vitals",
+                "get",
+                "crib-2"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gestation\": 28,\n  \"weight\": 1200,\n  \"temperature\": 36.5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
